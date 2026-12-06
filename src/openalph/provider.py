@@ -589,6 +589,9 @@ _MODEL_CAPABILITIES: list[tuple[str, int | None, int | None, bool]] = [
     # GiB wired limit; see the mac-studio README).
     ("glm-5.3-flash-q4", 1_048_576, None, False),
     ("glm-5.3-iq4xs", 786_432, None, False),
+    # Qwen4 native NEXTN evaluation (2026-12-06): native 1M context.
+    # Vision is fail-closed until a synthetic-image wire probe proves it.
+    ("qwen4-35b-a3b-fp8-native-eval", 1_048_576, None, False),
     ("qwen38-27b-fp8", 262_144, None, True),   # blackwell SGLang replicas (vision verified 2026-08-26); MUST precede generic "qwen38"
     ("qwen38",      262_144, None, False),
     ("qwen3.8",     262_144, None, True),
@@ -1007,6 +1010,9 @@ _SAMPLING_PROFILES: list[tuple[str, SamplingProfile]] = [
     # to vendor defaults, mirroring the hf:zai-org/glm-5.3-flash treatment.
     # ROLLBACK row (im7t.64): kept for the parked GLM/ds4 artifact.
     ("glm-5.3-flash-q4", SamplingProfile(frequency_penalty=None, presence_penalty=None)),
+    # Qwen4 native server defaults observed in startup logs: 1.0 / 0.95 / top_k 20.
+    # top_k and penalties stay server-side/omitted per this profile's schema.
+    ("qwen4-35b-a3b-fp8-native-eval", SamplingProfile(temperature=1.0, top_p=0.95)),
     ("qwen38", SamplingProfile(temperature=1.0, top_p=0.95)),
 ]
 
@@ -1225,6 +1231,10 @@ _MODEL_PRICING: dict[str, dict] = {
         "kimi-k3":    {"input": 3.00, "output": 15.00, "cached_input": 0.30},
         "kimi-k2p6":  {"input": 0.95, "output": 4.00,  "cached_input": 0.16},
         "glm-5p2":    {"input": 1.40, "output": 4.40,  "cached_input": 0.14},
+    },
+    # Qwen4 native local evaluation: explicit zero-cost local serving.
+    "qwen4blackwell": {
+        "qwen4-35b-a3b-fp8-native-eval": {"input": 0.0, "output": 0.0, "cached_input": 0.0},
     },
     # Infinite Mode (workspace-im7t.82): free tier — PRICED at zero, never
     # unpriced (unpriced tokens pollute the /status caveat bucket). The
