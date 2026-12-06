@@ -1232,7 +1232,12 @@ _MODEL_PRICING: dict[str, dict] = {
         "kimi-k2p6":  {"input": 0.95, "output": 4.00,  "cached_input": 0.16},
         "glm-5p2":    {"input": 1.40, "output": 4.40,  "cached_input": 0.14},
     },
-    # Qwen4 native local evaluation: explicit zero-cost local serving.
+    # Qwen4 native local serving: explicit zero-cost in BOTH the canonical
+    # production provider namespace and the retained evaluation-provider
+    # compatibility namespace. Provider-keyed pricing does not fall back.
+    "blackwell": {
+        "qwen4-35b-a3b-fp8-native-eval": {"input": 0.0, "output": 0.0, "cached_input": 0.0},
+    },
     "qwen4blackwell": {
         "qwen4-35b-a3b-fp8-native-eval": {"input": 0.0, "output": 0.0, "cached_input": 0.0},
     },
@@ -2323,7 +2328,11 @@ def _build_openai_kwargs(
                 "%r (operator intent is lossy).", thinking_level, _syn_effort,
             )
         extra_body["reasoning_effort"] = _syn_effort
-    elif provider_key == "blackwell":
+    elif (provider_key == "blackwell"
+          and api_model.lower() != "qwen4-35b-a3b-fp8-native-eval"):
+        # Qwen4 production explicitly stays OUT of this Qwen3.8-specific
+        # always-explicit branch. Its already-verified candidate behavior
+        # leaves reasoning_effort unwired; do not silently remap it here.
         # kdsn.301: Blackwell (local SGLang rig) takes TOP-LEVEL
         # reasoning_effort (like Fireworks/Synthetic), never OpenRouter's
         # nested reasoning.effort. Wire-probed 2026-08-28: none/low/medium/

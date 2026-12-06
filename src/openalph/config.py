@@ -212,9 +212,9 @@ class AgentConfig:
     # setting that controls what leaves the process.
     # v2 (G10, SB 2026-09-01): code default OFF — explicit arming only
     # (config yes, or in-room /spotter start). Absent section = disarmed.
-    # Model default qwen38blackwell (G10 gate passed on sglang 2026-09-01).
+    # Model default qwen4blackwell (canonical local alias; spotter remains text-only and default-off).
     spotter_enabled: bool = False
-    spotter_model: str = "qwen38blackwell"
+    spotter_model: str = "qwen4blackwell"
     spotter_thinking: str = "off"
     spotter_max_iterations: int = 8
     spotter_disabled_rooms: list[str] = field(default_factory=list)
@@ -732,7 +732,7 @@ def load_config(path: Path) -> AgentConfig:
     # is OFF — explicit arming only (config yes, or in-room /spotter start).
     # Supersedes v1 D6's default-true.
     spotter_enabled = False
-    spotter_model = "qwen38blackwell"
+    spotter_model = "qwen4blackwell"
     spotter_thinking = "off"
     spotter_max_iterations = 8
     spotter_disabled_rooms: list[str] = []

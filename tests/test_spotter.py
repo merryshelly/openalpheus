@@ -289,7 +289,7 @@ class TestConfig:
         Supersedes v1 D6's default-true."""
         cfg = load_config(write_toml(tmp_path))
         assert cfg.spotter_enabled is False
-        assert cfg.spotter_model == "qwen38blackwell"
+        assert cfg.spotter_model == "qwen4blackwell"
         assert cfg.spotter_thinking == "off"
         assert cfg.spotter_max_iterations == 8
         assert cfg.spotter_disabled_rooms == []

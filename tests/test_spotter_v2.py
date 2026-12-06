@@ -14,7 +14,7 @@ v2 contract headlines (each maps to spec sections):
   - Session shape: variable-length passes tracked by state.pass_start — the v1
     2*passes arithmetic DIES; investigation traffic persists (G4).
   - G10: code default OFF, explicit arming only (config yes or in-room start);
-    model default qwen38blackwell (gate passed 2026-09-01).
+    model default qwen4blackwell (canonical local alias, 2026-12-06).
   - G13: error streak unit = failed watch LOOPS + failure-path cooldown; no
     in-loop retries.
   - G15: spotter sessions inherit platform Context GC (uniform rule; deltas are
@@ -47,7 +47,7 @@ from openalph.tools import ToolDef
 # Helpers
 # ---------------------------------------------------------------------------
 
-def make_config(tmp_path, *, spotter_enabled=False, spotter_model="qwen38blackwell",
+def make_config(tmp_path, *, spotter_enabled=False, spotter_model="qwen4blackwell",
                 max_tokens=4096, model_max_tokens=200000, **spotter_kwargs):
     """Minimal AgentConfig-like stub — no TOML parsing needed for unit tests."""
     class Cfg:
@@ -155,9 +155,9 @@ class TestG10ConfigDefaults:
         cfg = make_config(tmp_path)
         assert cfg.spotter_enabled is False
 
-    def test_code_default_model_qwen38blackwell(self, tmp_path):
+    def test_code_default_model_qwen4blackwell(self, tmp_path):
         cfg = make_config(tmp_path)
-        assert cfg.spotter_model == "qwen38blackwell"
+        assert cfg.spotter_model == "qwen4blackwell"
 
     def test_config_module_defaults_flip(self):
         import inspect
@@ -165,7 +165,7 @@ class TestG10ConfigDefaults:
         src = inspect.getsource(config_mod)
         assert "spotter_enabled: bool = False" in src, (
             "config.py default must flip to False (G10: explicit arming only)")
-        assert 'spotter_model: str = "qwen38blackwell"' in src
+        assert 'spotter_model: str = "qwen4blackwell"' in src
 
     def test_fresh_state_armed_seeded_from_config_disabled(self, tmp_path):
         mgr, cfg, ag = make_manager(tmp_path, config=make_config(tmp_path, spotter_enabled=False))
