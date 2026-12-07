@@ -23,11 +23,12 @@ Core contract encoded here
   appended as a user message, and the loop continues. The model may resume
   work, declare, or fail again. A SECOND consecutive undeclared text-end books
   `undeclared` and ends the turn. Bounded at one corrective per turn.
-- Corrective is REGISTRATION-GATED: with the tool absent the old Camp-B
+- Corrective is REGISTRATION-GATED: with the tool absent the natural Camp-B
   behavior holds (text response returns immediately, no corrective) — the
-  marker reports None and the funnel books `undeclared`.
+  marker and funnel book `completed`, a normal ending rather than an anomaly.
 - `agent.last_turn_declaration(room_id)` reports the turn's landing:
-  "declared" | "undeclared" | "cap_exhausted" | None (unregistered / no turn).
+  "declared" | "completed" | "undeclared" | "cap_exhausted" | None (no turn
+  or a legacy/missing marker).
 - The forced-summary (iteration-cap) terminal path NEVER sees the corrective
   and reports "cap_exhausted".
 - Ledger: every turn on every funnel books exactly one `turn.started` and one
@@ -35,8 +36,8 @@ Core contract encoded here
   conclusion | elapsed_s | origin), plus ONE plain every-turn m.notice line.
   Emission is fail-soft; a stale `turn.started` is the crash signature — no
   fabricated success.
-- Conclusion taxonomy: declared | undeclared | cap_exhausted | overflow |
-  cancelled | error | abandoned.
+- Conclusion taxonomy: declared | completed | undeclared | cap_exhausted |
+  overflow | cancelled | error | abandoned.
 
 Harness notes
 -------------
@@ -294,13 +295,13 @@ class TestCorrectiveHoldBack:
     def test_no_corrective_when_tool_unregistered(self, tmp_path):
         """G7 — registration gate: declare_done absent from the workspace
         means Camp-B behavior holds — text response returns after exactly
-        one model call, no corrective, marker is None (the funnel books
-        'undeclared')."""
+        one model call, no corrective, and the natural ending books
+        'completed'."""
         agent = _make_agent(tmp_path, declare_done=False)
         result = _drive(agent, "r1", [_text_response("plain old ending")])
         assert result == "plain old ending"
         assert _corrective_entries(agent, "r1") == []
-        assert agent.last_turn_declaration("r1") is None
+        assert agent.last_turn_declaration("r1") == "completed"
 
 
 class TestCapInterplay:
@@ -429,13 +430,12 @@ class TestTurnLedger:
         assert any("undeclared" in body for body in _notice_bodies(bot))
 
     @pytest.mark.asyncio
-    async def test_unregistered_agent_books_undeclared(self, tmp_path):
-        """L3 — marker None (tool absent, Camp-B ending) books 'undeclared'.
-        Absence of declaration is always an anomaly class."""
-        bot, agent = _prime_bot(tmp_path, "declared")
-        agent.last_turn_declaration = MagicMock(return_value=None)
+    async def test_unregistered_agent_books_completed(self, tmp_path):
+        """L3 — a tool-less natural Camp-B ending books 'completed', not an
+        undeclared anomaly."""
+        bot, _agent = _prime_bot(tmp_path, "completed")
         await _run_user_turn(bot)
-        assert _turn_events(bot, "turn.finished")[0]["conclusion"] == "undeclared"
+        assert _turn_events(bot, "turn.finished")[0]["conclusion"] == "completed"
 
     @pytest.mark.asyncio
     async def test_cap_exhausted_booked(self, tmp_path):
@@ -841,32 +841,67 @@ class TestExecConclusion:
         assert code == 0
         assert obj["conclusion"] == "declared"
 
-    def test_exec_result_carries_conclusion_undeclared(self, tmp_path):
-        """E2 — a text-ending exec run (Camp-B) surfaces 'undeclared' in
-        the result JSON: downstream consumers stop guessing."""
+    def test_exec_result_carries_conclusion_completed(self, tmp_path):
+        """E2 — a tool-less natural text-ending exec run surfaces the normal
+        'completed' class in the result JSON."""
         from test_cli_exec import make_agent_stub, make_config, parse_single_json, run_exec
 
         config = make_config(tmp_path)
         agent = make_agent_stub(response_text="done by text")
+        agent.last_turn_declaration = MagicMock(return_value="completed")
+
+        out, _err, code = run_exec(
+            ["exec", "--agent", "test-agent", "--task-file", "-"], config=config, agent=agent, stdin="task")
+        obj = parse_single_json(out)
+        assert obj["conclusion"] == "completed"
+
+    def test_exec_none_marker_still_fails_closed_undeclared(self, tmp_path):
+        """A missing/legacy marker is defensive 'undeclared', never
+        laundered into the natural-completed class."""
+        from test_cli_exec import make_agent_stub, make_config, parse_single_json, run_exec
+
+        config = make_config(tmp_path)
+        agent = make_agent_stub(response_text="legacy marker-less ending")
         agent.last_turn_declaration = MagicMock(return_value=None)
 
         out, _err, code = run_exec(
             ["exec", "--agent", "test-agent", "--task-file", "-"], config=config, agent=agent, stdin="task")
         obj = parse_single_json(out)
+        assert code == 0
         assert obj["conclusion"] == "undeclared"
+        assert "result" not in obj
 
-    def test_exec_result_carries_cap_exhausted(self, tmp_path):
-        """E3 — cap endings carry their own class through the exec result."""
-        from test_cli_exec import make_agent_stub, make_config, parse_single_json, run_exec
+    def test_exec_real_cap_is_failed_without_conclusion(self, tmp_path):
+        """E3 — a real forced-summary cap keeps the existing failure class.
+
+        The former marker-only stub omitted the cap history and therefore
+        described a state the production loop cannot produce. Drive the real
+        Agent instead: cap is failed/driver_turns, not a clean grammar ending.
+        """
+        from test_cli_exec import make_config, parse_single_json, run_exec
 
         config = make_config(tmp_path)
-        agent = make_agent_stub(response_text="hit the wall")
-        agent.last_turn_declaration = MagicMock(return_value="cap_exhausted")
-
-        out, _err, code = run_exec(
-            ["exec", "--agent", "test-agent", "--task-file", "-"], config=config, agent=agent, stdin="task")
+        agent = _make_agent(
+            tmp_path, declare_done=False, extra_tools=("shell",), max_iterations=1)
+        with (
+            patch("openalph.agent.stream", side_effect=_stream_responses([
+                _text_response("", tool_calls=[_shell_call()], stop_reason="tool_use"),
+                _text_response("forced cap summary"),
+            ])),
+            patch("openalph.agent.complete", new_callable=AsyncMock),
+            patch("openalph.agent.execute_tool", side_effect=_exec_tool_stub(shell="ok")),
+        ):
+            out, _err, code = run_exec(
+                ["exec", "--agent", "test-agent", "--task-file", "-"],
+                config=config, agent=agent, stdin="task")
         obj = parse_single_json(out)
-        assert obj["conclusion"] == "cap_exhausted"
+        assert code == 1
+        assert obj["status"] == "failed"
+        assert obj["content"] == "forced cap summary"
+        assert obj["ceiling_trip"] == "driver_turns"
+        assert agent.last_turn_declaration("_exec") == "cap_exhausted"
+        assert "conclusion" not in obj
+        assert "result" not in obj
 
 
 class TestLedgerNoticeIcons:
@@ -887,9 +922,9 @@ class TestLedgerNoticeIcons:
     def test_vocabulary_is_closed_for_ledger_classes(self):
         from openalph.turnbook import CONCLUSION_ICONS
         assert set(CONCLUSION_ICONS) == {
-            "declared", "undeclared", "cap_exhausted", "overflow",
+            "declared", "completed", "undeclared", "cap_exhausted", "overflow",
             "cancelled", "error", "abandoned"}
-        assert len(set(CONCLUSION_ICONS.values())) == 7
+        assert len(set(CONCLUSION_ICONS.values())) == 8
 
     def test_error_type_suffix_preserved(self):
         from openalph.turnbook import turn_end_notice

@@ -113,6 +113,16 @@ workspace/tools/
 
 Empty files are valid—they enable the tool with defaults. No tools directory (or empty directory) means the agent has NO tools and will hallucinate XML tool calls.
 
+### Turn completion vs declaration enforcement
+
+- **No `declare_done` registration → natural completion.** A text-only response returns after one inference and books `completed`: host-observed loop settlement, not a declaration or semantic task-success claim. Matrix, heartbeat/umbral, and emergency chat use the same registration gate; there is no transport-name heuristic.
+- **Registration alone is not exec result enforcement.** A discovered or legacy `exec --tools declare_done` surface keeps the one-shot hold-back/corrective and possible bounded `undeclared` ending. Without strict opt-in, that ending still exits 0 for backward compatibility.
+- **`openalph exec --require-declaration`** ensures exactly one zero-payload CORE declaration even without a workspace TOML or explicit tool-list entry. Clean success requires actual `declared` marker evidence; an undeclared clean ending fails with exit 1 and no `result` or `conclusion`. Bare empty content after a real declaration remains valid and invents no schema result.
+- **`--submit-schema`** uses the same exact-one registration helper for a validated overlay and implies strict enforcement. Coerced/validated payloads become top-level `result` only on successful declaration.
+- **Subagents return text.** Every discovered or overlay `declare_done` definition is filtered from the child tool surface; only the parent owns a terminal declaration.
+- **Explicit empty `--tools` differs from omitted `--tools`.** Omitted preserves discovery; empty, whitespace-only, or comma-only input selects no tools. Strict mode then adds exactly one CORE declaration and no unrelated tools.
+- **Cap classification is structural.** `cmd_exec` and the canonical Harbor wrapper use the per-turn `cap_exhausted` marker from the real forced-summary cap path, never arbitrary history text quoting the cap instruction. Valid declarations/results and infra errors containing that text keep their own classes; real caps remain failed/exit 1.
+
 Override config as needed:
 ```toml
 # workspace/tools/shell.toml

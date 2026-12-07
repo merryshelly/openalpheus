@@ -3914,8 +3914,9 @@ class MatrixBot:
                 except Exception:
                     pass
                 # Declare-done turn ledger (kdsn.179): the turn's landing, as
-                # reported by the agent's own marker (declared | undeclared |
-                # cap_exhausted; None -> undeclared). Booked LAST in the
+                # reported by the agent's own marker (declared | completed |
+                # undeclared | cap_exhausted; legacy/missing None ->
+                # undeclared defensively). Booked LAST in the
                 # success path — any failure above takes an except branch,
                 # which books its own class instead.
                 #

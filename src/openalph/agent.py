@@ -391,11 +391,12 @@ class Agent:
         self._room_usage: dict[str, dict[str, int]] = {}
         self._last_turn_usage: dict[str, dict[str, int]] = {}
         self._last_stop_reason: dict[str, str] = {}
-        # Declare-done (workspace-kdsn.350.3): per-room landing state for the
+        # Declare-done (workspace-kdsn.350): per-room landing state for the
         # most recently ended turn — "declared" (terminal declare_done call),
-        # "undeclared" (second consecutive text-end with the tool available),
+        # "completed" (natural text ending without a registered terminal
+        # tool), "undeclared" (second text-end with the tool available), or
         # "cap_exhausted" (iteration-cap forced-summary path). No key ==
-        # None: tool never registered in this room's turns / no turn yet.
+        # None: no landing recorded for this room yet.
         self._last_declaration: dict[str, str] = {}
         # Re-audit finding 1: whether the turn's held report still stands
         # as its final reply. Set at the hold-back, cleared when real tool
@@ -1023,12 +1024,17 @@ class Agent:
         """Report the most recently ended turn's declaration landing.
 
         "declared" — the turn ended on a terminal declare_done call at the
-        dispatch site; "undeclared" — the model ended by plain text a second
-        consecutive time with declare_done available (the corrective fired,
-        then text again — judged unshapeable this turn); "cap_exhausted" —
-        the iteration-cap forced-summary path ended the turn (declaration
-        was impossible there). None — no landing recorded for this room yet
-        (declare_done never registered / no turn yet).
+        dispatch site; "completed" — natural text-only ending with NO
+        declare_done definition in this turn's tool set (kdsn.350.20:
+        host-observed loop settlement, not an agent declaration and not
+        proof the objective is verified); "undeclared" — the model ended
+        by plain text a second consecutive time with declare_done
+        available (the corrective fired, then text again — judged
+        unshapeable this turn); "cap_exhausted" — the iteration-cap
+        forced-summary path ended the turn (declaration was impossible
+        there). None — no landing recorded for this room yet (no turn
+        yet; a registered-tool-less text ending now books "completed"
+        instead of leaving this None).
         """
         return self._last_declaration.get(room_id)
 
@@ -2808,7 +2814,8 @@ class Agent:
                         # consecutive text-end: the model is judged unshapeable
                         # this turn — book "undeclared" and fall through to the
                         # normal return below. Tool absent (registration gate):
-                        # unchanged Camp-B return, marker untouched.
+                        # the natural Camp-B return books "completed" (below) —
+                        # a host-observed natural loop ending, not an anomaly.
                         #
                         # R9c: the hold-back requires NON-EMPTY text — an empty
                         # text-end held back would append an empty assistant
@@ -2873,6 +2880,20 @@ class Agent:
                                 })
                                 continue
                             self._last_declaration[room_id] = "undeclared"
+                        else:
+                            # kdsn.350.20 natural completion: no terminal
+                            # declare_done definition in this turn's tool set,
+                            # so the ordinary text-only ending IS the turn's
+                            # natural landing — book "completed" immediately
+                            # before returning. This is a host-observed loop
+                            # settlement, not an agent declaration and not a
+                            # claim the objective is verified. Empty text
+                            # still falls here unchanged and still reaches the
+                            # existing empty-response funnel diagnostics
+                            # downstream; hold-back/corrective/terminal
+                            # interception semantics for declaration-enabled
+                            # runs are untouched (the branch above).
+                            self._last_declaration[room_id] = "completed"
                         # INVARIANT (RC1): assistant_msg must be history[-1] when matrix persists this turn after return.
                         history.append(assistant_msg)
                         self._last_stop_reason[room_id] = response.stop_reason

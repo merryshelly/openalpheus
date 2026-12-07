@@ -662,6 +662,7 @@ class TestOverlayExecResult:
             {"role": "assistant", "content": "summary text"},
         ]
         agent = make_agent_stub(history=history, response_text="summary text")
+        agent.last_turn_declaration = MagicMock(return_value="cap_exhausted")
         task = tmp_path / "t.md"
         task.write_text("t")
 

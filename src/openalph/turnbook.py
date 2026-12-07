@@ -16,8 +16,11 @@ Invariants honoured here (June's, adopted):
   between bookends leaves a stale `turn.started` — absence of
   `turn.finished` IS the crash signal (a watchdog/scan marks it
   `abandoned` later; that scan is out of this bead's scope).
-- CONCLUSION taxonomy (closed vocabulary): declared | undeclared |
-  cap_exhausted | overflow | cancelled | error | abandoned.
+- CONCLUSION taxonomy (closed vocabulary): declared | completed |
+  undeclared | cap_exhausted | overflow | cancelled | error | abandoned.
+  `completed` is the host-observed natural loop ending (kdsn.350.20) —
+  a NON-anomaly class, not an agent declaration and not proof the
+  objective is verified.
 
 The funnels supply the semantics (which exception class they observed);
 this module supplies the shape (entry kwargs land verbatim in the JSONL,
@@ -50,22 +53,26 @@ def new_turn_id() -> str:
 #: minus the funnel-booked classes overflow/cancelled/error/abandoned
 #: that no marker can carry). Shared by this ledger seam and the cli
 #: exec conclusion field so the two consumers cannot drift.
-MARKER_VOCABULARY = frozenset({"declared", "undeclared", "cap_exhausted"})
+#: `completed` (kdsn.350.20) is the natural text-only ending with no
+#: terminal declaration definition in the turn's tool set.
+MARKER_VOCABULARY = frozenset({"declared", "completed", "undeclared",
+                               "cap_exhausted"})
 
 
 def conclusion_from_marker(agent, room_id: str) -> str:
     """Map the agent's `last_turn_declaration(room_id)` marker to a
     closed-vocabulary conclusion.
 
-    "declared" | "undeclared" | "cap_exhausted" pass through as-is;
-    `None` (tool unregistered / no declaration — Camp-B ending) maps to
-    "undeclared": absence of declaration is always an anomaly class. A
-    missing method, a raising call, a non-str result (e.g. a MagicMock
-    auto-attribute on a stub agent), or an OUT-OF-TAXONOMY string
-    (R9b: the closed vocabulary is enforced at the seam, never
-    trusted from the marker) all degrade to "undeclared" — a ledger
-    booking must never die on a marker read, and a malformed marker
-    must never fabricate a taxonomy class.
+    "declared" | "completed" | "undeclared" | "cap_exhausted" pass
+    through as-is. `None` (marker API absent for this room — no turn
+    yet, or a legacy/missing landing) still maps to "undeclared":
+    fail closed, never to "completed". A missing method, a raising
+    call, a non-str result (e.g. a MagicMock auto-attribute on a stub
+    agent), or an OUT-OF-TAXONOMY string (R9b: the closed vocabulary
+    is enforced at the seam, never trusted from the marker) all
+    degrade to "undeclared" — a ledger booking must never die on a
+    marker read, and a malformed marker must never fabricate a
+    taxonomy class (and must never be laundered into "completed").
     """
     fn = getattr(agent, "last_turn_declaration", None)
     if not callable(fn):
@@ -112,6 +119,7 @@ def classify_error(exc: BaseException) -> tuple[str, str | None]:
 # dependence — the SHAPE (with the word) IS the key, not the color.
 CONCLUSION_ICONS = {
     "declared": "🏁",       # finish flag — clean terminal act
+    "completed": "✅",      # natural loop ending (kdsn.350.20) — non-anomaly
     "undeclared": "⚠️",  # the anomaly class
     "cap_exhausted": "⏳",      # iteration budget exhausted
     "overflow": "⚡",           # context breach

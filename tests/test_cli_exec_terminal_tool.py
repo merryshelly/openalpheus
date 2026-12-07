@@ -52,7 +52,7 @@ import asyncio
 import json
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -404,6 +404,9 @@ class TestExecSubmitSchemaResult:
             return "SUBMISSION ACK"
 
         agent = make_agent_stub(handle_input=hi)
+        # The real loop books this marker when it captures a terminal call;
+        # keep both pieces of declaration evidence explicit at the CLI seam.
+        agent.last_turn_declaration = MagicMock(return_value="declared")
         task = tmp_path / "t.md"
         task.write_text("t")
 
@@ -741,8 +744,9 @@ class TestAgentTerminalTool:
         forced no-tools summary call happens (tools=None, thinking=off), and
         the turn ends on the summary. Because the terminal tool was never
         called, NO submit is captured (the caller sees no `result`). The CLI
-        maps the sentinel to ceiling_trip=driver_turns (pinned at CLI level
-        in test_cli_exec.py); here the agent-level contract is pinned.
+        maps this path's cap_exhausted marker to ceiling_trip=driver_turns
+        (pinned at CLI level in test_cli_exec.py); here the agent-level
+        contract is pinned.
 
         (A terminal call on the final turn would end the loop cleanly on
         THAT call — see test_terminal_call_ends_loop_result_is_args — so
@@ -775,7 +779,8 @@ class TestAgentTerminalTool:
 
         # Turn ends on the forced summary (cap fired), NOT on a submit.
         assert result == "summary of partial work"
-        # The sentinel is in history (the CLI's structural ceiling check).
+        # The sentinel remains the model-facing forced-summary instruction;
+        # CLI cap classification uses the structured cap_exhausted marker.
         sentinel = [m for m in agent.history("r1")
                     if isinstance(m.get("content"), str)
                     and "[SYSTEM: Tool call limit reached." in m["content"]]

@@ -237,8 +237,11 @@ async def run_subagent(
     """Execute a multi-turn LLM call as a sub-agent.
 
     Uses the parent agent's config for API key and provider. The sub-agent
-    gets the parent's tools minus 'subagent' (max depth = 1). Iterates
-    until a text response or the circuit breaker fires.
+    gets the parent's tools minus 'subagent' and minus any terminal
+    `declare_done` definition (max depth = 1; the child finishes by
+    returning text — only the parent main loop owns the terminal
+    declaration, kdsn.350.18). Iterates until a text response or the
+    circuit breaker fires.
 
     The safety preamble from /srv/openalph/shared/skills/subagent-preamble.md
     is always prepended to the system prompt. Custom system prompts are
@@ -257,7 +260,9 @@ async def run_subagent(
     Args:
         task: The task description for the sub-agent
         config: Parent agent's configuration (API key, provider, model)
-        tools: Parent's tool list (subagent tool will be filtered out)
+        tools: Parent's tool list (subagent and declare_done defs will
+            be filtered out — kdsn.350.18; covers discovered AND
+            per-run overlay terminal defs, which arrive in this list)
         system_prompt: Custom system prompt (appended after safety preamble)
         model: Model override (default: use parent's model)
         max_tokens: Max tokens override (default: use parent's max_tokens)
@@ -308,8 +313,16 @@ async def run_subagent(
     # Resolve iteration limit
     iteration_limit = max_iterations if max_iterations is not None else MAX_ITERATIONS
 
-    # Filter out subagent tool to prevent recursion
-    sub_tools = [t for t in (tools or []) if t.name != "subagent"]
+    # Filter out the subagent tool to prevent recursion, and every
+    # declare_done ToolDef so a child never inherits a terminal
+    # declaration surface (workspace-kdsn.350.18): the child finishes by
+    # returning text; only the parent main loop owns the terminal
+    # declaration. This filters the workspace-discovered def and the
+    # per-run exec terminal overlay alike — the overlay arrives in the
+    # same `tools` list. Parent inventory is untouched: filtering is a
+    # local copy, never a mutation of the caller's list.
+    _child_excluded = frozenset({"subagent", "declare_done"})
+    sub_tools = [t for t in (tools or []) if t.name not in _child_excluded]
     tools_arg = sub_tools if sub_tools else None
 
     # Set up JSONL log file

@@ -29,9 +29,9 @@ from openalph.prompt import INJECTION_DEFENSE
 from openalph.tools import BUILTIN_TOOLS
 
 
-# The exact iteration-cap sentinel appended to history by Agent.handle_input
-# on max_iterations exhaustion (agent.py). Pinned verbatim so the structural
-# ceiling detection cannot drift silently from the agent's own message.
+# The model-facing instruction appended to history on max_iterations
+# exhaustion (agent.py). These tests quote it as untrusted text and separately
+# use the structured cap_exhausted marker as the CLI's cap evidence.
 CAP_SENTINEL = "[SYSTEM: Tool call limit reached."
 
 # The four keys every exec usage object must carry.
@@ -573,8 +573,8 @@ class TestExecTaskFile:
 
 
 class TestExecIterationCap:
-    def test_sentinel_in_history_trips_ceiling(self, tmp_path):
-        """Sentinel in the room history -> ceiling_trip=driver_turns, failed, 1."""
+    def test_cap_marker_trips_ceiling(self, tmp_path):
+        """Structured cap_exhausted evidence -> driver_turns, failed, 1."""
         config = make_config(tmp_path)
         history = [
             {"role": "user", "content": "task"},
@@ -583,6 +583,7 @@ class TestExecIterationCap:
             {"role": "assistant", "content": "summary text"},
         ]
         agent = make_agent_stub(history=history, response_text="summary text")
+        agent.last_turn_declaration = MagicMock(return_value="cap_exhausted")
 
         stdout, stderr, code = run_exec(
             ["exec", "--agent", "w", "--task-file", "-"],
@@ -595,6 +596,28 @@ class TestExecIterationCap:
         assert obj["ceiling_trip"] == "driver_turns"
         assert obj["deny_reason"] is None
         assert obj["content"] == "summary text"
+
+    def test_sentinel_text_without_cap_marker_does_not_trip(self, tmp_path):
+        """Untrusted history quoting the sentinel is not cap evidence."""
+        config = make_config(tmp_path)
+        history = [
+            {"role": "user", "content": CAP_SENTINEL + " quoted by user"},
+            {"role": "assistant", "content": CAP_SENTINEL + " quoted by model"},
+            {"role": "tool", "content": CAP_SENTINEL + " quoted by a tool"},
+        ]
+        agent = make_agent_stub(history=history, response_text="valid answer")
+        agent.last_turn_declaration = MagicMock(return_value="declared")
+
+        stdout, _, code = run_exec(
+            ["exec", "--agent", "w", "--task-file", "-"],
+            config=config, agent=agent, stdin="task",
+        )
+
+        assert code == 0
+        obj = parse_single_json(stdout)
+        assert obj["status"] == "done"
+        assert obj["content"] == "valid answer"
+        assert obj["ceiling_trip"] is None
 
     def test_no_sentinel_no_ceiling(self, tmp_path):
         config = make_config(tmp_path)

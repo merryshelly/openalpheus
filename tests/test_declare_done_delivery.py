@@ -35,9 +35,10 @@ D2  return the turn's last text: a bare declaration immediately following a
     final reply.
 D3  no double delivery: ONE shared predicate compares the transport's recorded
     delivered text against the turn-end response; both funnels use it.
-D4  declaration semantics UNCHANGED: ledger classes, corrective gating on
-    registration, the one-shot bound, exactly-two-model-calls, and the
-    declared|undeclared|cap_exhausted discriminator all stand as ratified.
+D4  declaration semantics UNCHANGED apart from the SB-ratified additive
+    natural ending: corrective gating on registration, the one-shot bound,
+    exactly-two-model-calls, and the declared|completed|undeclared|
+    cap_exhausted discriminator stand as ratified.
 D5  the corrective is delivery-truthful: it states the text has been delivered
     and instructs the model NOT to repeat it.
 
@@ -226,14 +227,14 @@ class TestDeliverySeam:
 
     def test_seam_not_fired_when_tool_unregistered(self, tmp_path):
         """D1 + D4: Camp-B (no declare_done.toml) has no corrective and no
-        seam — behavior is unchanged from before declare-done existed."""
+        seam — natural completion after one inference books 'completed'."""
         agent = _make_agent(tmp_path, declare_done=False)
         seen, deliver = _delivery_recorder()
         result = _drive_cb(agent, "r1", [_text_response("plain old ending")],
                            callbacks={"deliver_turn_text": deliver})
         assert seen == []
         assert result == "plain old ending"
-        assert agent.last_turn_declaration("r1") is None
+        assert agent.last_turn_declaration("r1") == "completed"
 
     def test_seam_fires_once_per_turn_not_per_text_end(self, tmp_path):
         """D4: the corrective is one-shot, so the seam is one-shot. A second

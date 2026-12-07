@@ -130,7 +130,9 @@ def parse_args(argv=None) -> argparse.Namespace:
                         "at this much turn elapsed time the "
                         "deadline-winddown reminder fires (once per turn)")
     p.add_argument("--tools", default=None,
-                   help="Comma-separated builtin tool names (bypasses workspace discovery)")
+                   help="Comma-separated builtin tool names; omitted preserves "
+                        "workspace discovery, while an explicit empty or "
+                        "whitespace-only value selects no tools")
     p.add_argument("--room", default=None,
                    help="Room label for history isolation (default: _exec)")
     p.add_argument("--project", default=None,
@@ -151,7 +153,16 @@ def parse_args(argv=None) -> argparse.Namespace:
                         "validated) payload becomes the result JSON line's "
                         "top-level `result` field. A schema run ending "
                         "without a successful declaration FAILS (exit 1, "
-                        "no `result` field).")
+                        "no `result` field). Implies --require-declaration.")
+    p.add_argument("--require-declaration", action="store_true",
+                   help="Strict declaration enforcement (zero-payload "
+                        "contract): ensure exactly one core declare_done "
+                        "tool is registered for this run even if workspace "
+                        "discovery or --tools omitted it, and require a "
+                        "successful terminal declaration for a clean "
+                        "ending. An undeclared/cap/other non-declared "
+                        "clean-looking ending FAILS (exit 1, no `result`, "
+                        "no `conclusion`). Implied by --submit-schema.")
 
     return parser.parse_args(argv)
 
@@ -594,11 +605,6 @@ def cmd_showprompt(args):
 #   * Exit codes: 0 done / 1 failed / 2 infra / 3 wedged (the JSON is
 #     authoritative; the code is a coarse mirror).
 
-# Structural iteration-cap sentinel appended to history by
-# Agent.handle_input when max_iterations is exhausted (agent.py). The
-# substring (up to the first '.') is what the cap message always starts
-# with; matching the prefix keeps detection robust to tail edits.
-_EXEC_ITERATION_CAP_SENTINEL = "[SYSTEM: Tool call limit reached."
 
 # Charter-native effort surface → OA `thinking=` kwarg (spec §2.8). "high"
 # is card-native on the Synthetic GLM/Kimi cards (lh3c.11 wire probe: 1:1
@@ -812,6 +818,45 @@ def _exec_load_submit_schema(path: str):
     )
 
 
+def _exec_ensure_single_declare_done(agent, terminal_def) -> None:
+    """Guarantee EXACTLY ONE declare_done ToolDef in agent.tools (in place).
+
+    workspace-kdsn.350.20 (bead .11): the single exact-one-terminal
+    registration path, shared by BOTH strict-exec cases —
+
+    * --submit-schema: `terminal_def` is the merged overlay ToolDef
+      (carries config terminal=True / strict / run_schema_name); the
+      caller additionally sets agent._terminal_tool.
+    * --require-declaration (no schema): `terminal_def` is the CORE
+      builtin zero-payload declare_done def (config carries no terminal
+      key — the agent loop's tool-identity dispatch site gives it
+      terminal semantics; the per-run exec _terminal_tool is NOT set).
+
+    Either way the incoming list may be None, may carry DUPLICATES
+    (e.g. --tools declare_done,declare_done — _resolve_exec_tools does
+    not de-dup), or may omit declare_done entirely (fresh agent with
+    discovery bypassed). The final inventory must contain exactly one:
+    the supplied def takes the FIRST existing declare_done position
+    (replace-in-place; every further duplicate is dropped), and is
+    appended when none is present. Every non-declare_done tool keeps
+    its position and count.
+    """
+    tools = getattr(agent, "tools", None) or []
+    kept = []
+    replaced = False
+    for t in tools:
+        if getattr(t, "name", None) == "declare_done":
+            if not replaced:
+                kept.append(terminal_def)
+                replaced = True
+            # further duplicates: dropped
+        else:
+            kept.append(t)
+    if not replaced:
+        kept.append(terminal_def)
+    agent.tools = kept
+
+
 def _exec_ceil_to_int(v) -> int:
     """Coerce a usage value to a non-negative int (zeros on failure)."""
     try:
@@ -848,21 +893,20 @@ def _exec_partial_usage(agent, room_id: str) -> dict:
 
 
 def _exec_iteration_cap_reached(agent, room_id: str) -> bool:
-    """Structural check: is the iteration-cap sentinel in this room's history?
+    """Return whether THIS fresh exec turn exhausted its iteration budget.
 
-    On max_iterations exhaustion Agent.handle_input appends the exact
-    sentinel to history (agent.py) and forces a no-tools summary call. This
-    check finds it deterministically.
+    Agent.handle_input books ``cap_exhausted`` only on its real forced-summary
+    cap path. That structured per-turn evidence is authoritative: history text
+    is untrusted and may quote the model-facing cap instruction in a task,
+    assistant answer, or tool result without any cap having occurred.
     """
+    marker_fn = getattr(agent, "last_turn_declaration", None)
+    if not callable(marker_fn):
+        return False
     try:
-        history = agent.history(room_id)
+        return marker_fn(room_id) == "cap_exhausted"
     except Exception:
         return False
-    for m in history:
-        content = m.get("content") if isinstance(m, dict) else None
-        if isinstance(content, str) and _EXEC_ITERATION_CAP_SENTINEL in content:
-            return True
-    return False
 
 
 def _exec_collect_tool_trace() -> list:
@@ -1139,7 +1183,9 @@ def cmd_exec(args):
         project_name = args.project
 
     # 2. Tool resolution (bypass discover_tools; unknown -> exit 1).
-    if args.tools:
+    # None means the flag was omitted and preserves discovery. An explicitly
+    # empty string (or a comma/whitespace-only list) selects NO tools.
+    if args.tools is not None:
         names = [n.strip() for n in args.tools.split(",") if n.strip()]
         try:
             resolved_tools = _resolve_exec_tools(names)
@@ -1224,30 +1270,28 @@ def cmd_exec(args):
     # tool-dispatch site (agent.py) recognizes the terminal config: a
     # call to it is captured (no execution — there is no implementation),
     # provenanced via on_tool_call, and ends the turn cleanly.
+    #
+    # workspace-kdsn.350.20 (bead .11): the exact-one merge is the shared
+    # helper _exec_ensure_single_declare_done — the SAME helper the
+    # --require-declaration (no-schema) path below uses, so the two
+    # strict modes cannot diverge on the single-wire-def invariant.
     if terminal_tool is not None:
         agent._terminal_tool = terminal_tool
         agent._terminal_submit = None
-        if agent.tools is None:
-            agent.tools = []
-        # Single wire def (audit F-C): the incoming list may carry
-        # DUPLICATES (e.g. --tools declare_done,declare_done —
-        # _resolve_exec_tools does not de-dup). The final inventory must
-        # contain EXACTLY ONE declare_done: the merged overlay def takes
-        # the first occurrence's position, and every further duplicate
-        # is dropped.
-        _kept = []
-        _replaced = False
-        for t in agent.tools:
-            if t.name == "declare_done":
-                if not _replaced:
-                    _kept.append(terminal_tool[1])
-                    _replaced = True
-                # further duplicates: dropped
-            else:
-                _kept.append(t)
-        if not _replaced:
-            _kept.append(terminal_tool[1])
-        agent.tools = _kept
+        _exec_ensure_single_declare_done(agent, terminal_tool[1])
+    elif getattr(args, "require_declaration", False):
+        # --require-declaration WITHOUT --submit-schema (workspace-
+        # kdsn.350.20): strict zero-payload declaration contract. The
+        # CORE builtin declare_done def is guaranteed exactly once on the
+        # fresh agent even when workspace discovery or the explicit
+        # --tools list omitted it — the declaration must reach the model
+        # for the run to be able to declare at all. NO per-run schema
+        # _terminal_tool is set: terminal semantics come from the loop's
+        # tool-identity dispatch site (agent.py), the core seat stays
+        # schema-free, and a declared zero-payload run produces NO
+        # `result` key (result is populated only for terminal_tool runs).
+        _exec_ensure_single_declare_done(
+            agent, _resolve_exec_tools(["declare_done"])[0])
 
     # file_ticket per-run filing sink (Stigmergy Decision 18, bead
     # workspace-e2uh.162): a PER-RUN list — created on the fresh agent here
@@ -1397,33 +1441,72 @@ def cmd_exec(args):
     except Exception:
         stop_reason = None
 
-    # Iteration cap -> structural ceiling trip (failed, not infra: this is
-    # Stigmergy's own per-dispatch driver-turn budget speaking, the exact
-    # analog of claude-code's error_max_turns).
+    # Structured cap_exhausted marker -> ceiling trip (failed, not infra:
+    # this is Stigmergy's own per-dispatch driver-turn budget speaking, the
+    # exact analog of claude-code's error_max_turns). Never scan untrusted
+    # history text for the model-facing cap instruction.
     if _exec_iteration_cap_reached(agent, room_id):
         ceiling_trip = "driver_turns"
         status = "failed"
 
-    # Overlay failure (workspace-kdsn.350.4, design memo §6): a
-    # --submit-schema run that ended WITHOUT a successful terminal
-    # declaration (undeclared text ending, cap, corrective-exhausted) has
-    # an unsatisfied payload contract -> status "failed", exit 1, NO
-    # `result` key (the key is only set below when a dict was captured).
-    # The `conclusion` key stays omitted — the R4 contract admits it only
-    # on status=="done" (this run did not land cleanly); the cause rides
-    # the existing `detail` field. Loop-observed endings (failed / infra /
-    # wedged set above or in the exception path) keep their existing exit
-    # codes: this check fires only while the run still reads "done".
-    if terminal_tool is not None and status == "done":
-        try:
-            _overlay_submit = agent._terminal_submit
-        except AttributeError:
-            _overlay_submit = None
-        if not isinstance(_overlay_submit, dict):
+    # Declaration contract gate (workspace-kdsn.350.4 overlay gate,
+    # generalized in workspace-kdsn.350.20, design memo §6): whenever
+    # strict declaration enforcement is active for this run —
+    # --require-declaration OR a --submit-schema overlay (the schema
+    # IMPLIES the flag) — a clean "done" ending must be EVIDENCED by an
+    # actual terminal declaration, independently of response content or
+    # payload truthiness (a valid bare zero-payload declaration with
+    # content == "" IS valid declaration evidence).
+    #
+    # Evidence rules (any failure => status "failed", exit 1, NO `result`,
+    # NO `conclusion` — the omission-on-failure contract stands):
+    # - Declaration marker: agent.last_turn_declaration(room_id) must be
+    #   the literal "declared". A missing method, a raising call, None, or
+    #   any other/unknown marker value all mean NOT declared (read
+    #   defensively; no vocabulary conversion is applied here — the
+    #   conclusion block below keeps its own vocabulary handling).
+    # - Schema runs ADDITIONALLY require the captured `_terminal_submit`
+    #   dict (the agent loop's coerced, validated payload); a declared
+    #   marker without a captured dict still fails the overlay contract.
+    # - Failure detail: schema runs keep the EXISTING exact "overlay
+    #   payload contract unsatisfied..." text (pre-.350.20 contract);
+    #   flag-only runs get an equivalent clear message naming
+    #   declare_done.
+    #
+    # Ordering: this gate fires ONLY while the run still reads "done" —
+    # the iteration-cap classification above and the exception-path
+    # failed/infra/wedged classifications happen FIRST, so cap, infra,
+    # wedged, and other non-done classes are NEVER relabeled into
+    # declaration failures. Without the flag and without a schema the
+    # gate does not run: legacy behavior (corrective/undeclared landings
+    # still exit 0) is untouched.
+    _declaration_required = (getattr(args, "require_declaration", False)
+                             or terminal_tool is not None)
+    if _declaration_required and status == "done":
+        _marker_fn = getattr(agent, "last_turn_declaration", None)
+        _declared = False
+        if callable(_marker_fn):
+            try:
+                _declared = _marker_fn(room_id) == "declared"
+            except Exception:
+                _declared = False
+        _payload_ok = True
+        if terminal_tool is not None:
+            try:
+                _overlay_submit = agent._terminal_submit
+            except AttributeError:
+                _overlay_submit = None
+            _payload_ok = isinstance(_overlay_submit, dict)
+        if not _declared or not _payload_ok:
             status = "failed"
-            detail = ("overlay payload contract unsatisfied: the turn "
-                      "ended without a successful declare_done "
-                      "declaration")
+            if terminal_tool is not None:
+                detail = ("overlay payload contract unsatisfied: the turn "
+                          "ended without a successful declare_done "
+                          "declaration")
+            else:
+                detail = ("declaration contract unsatisfied: the turn "
+                          "ended without a successful declare_done "
+                          "declaration (--require-declaration)")
 
     result = {
         "status": status,
@@ -1437,18 +1520,19 @@ def cmd_exec(args):
     }
     # Additive top-level `result` (Stigmergy Decision 18, bead
     # workspace-e2uh.152; overlay-merged in workspace-kdsn.350.4): present
-    # ONLY when a terminal tool was registered for this run AND a terminal
-    # declaration was captured — then it is the captured (coerced) payload
-    # dict (the episode's return value, taken from
+    # ONLY on a successful run with a terminal tool registered AND a
+    # terminal declaration captured — then it is the captured (coerced)
+    # payload dict (the episode's return value, taken from
     # agent._terminal_submit which the agent loop sets at the tool-dispatch
     # site after the overlay validation passed). No terminal tool, or the
     # run ended without a successful declaration (text-only stop,
     # iteration cap, relay deny — a deny is NOT a terminal call; an invalid
     # payload never lands here), the field is ABSENT. In a --submit-schema
     # run the absence is a FAILURE (the mapping above: failed / exit 1);
-    # without the flag it is pre-Decision-18 behavior. Existing fields and
-    # exit codes otherwise untouched.
-    if terminal_tool is not None:
+    # without the flag it is pre-Decision-18 behavior. Failed/infra/wedged
+    # runs never carry result, even if malformed state contains a payload.
+    # Existing fields and exit codes otherwise untouched.
+    if terminal_tool is not None and status == "done":
         try:
             _submit = agent._terminal_submit
         except AttributeError:
@@ -1473,11 +1557,12 @@ def cmd_exec(args):
     # - ABSENT when the marker call raises or returns a non-str
     #   (defensive: the marker is the agent's own report; anything
     #   unparseable is omitted, never fabricated).
-    # - On the done path: "declared" | "cap_exhausted" pass through; a
-    #   None marker (tool unregistered / Camp-B text ending) surfaces as
-    #   "undeclared" so downstream consumers stop guessing; an
-    #   out-of-taxonomy string degrades to "undeclared" (closed
-    #   vocabulary, R9b — same MARKER_VOCABULARY as the ledger seam).
+    # - On the done path: "declared" | "completed" | "undeclared" |
+    #   "cap_exhausted" pass through (closed MARKER_VOCABULARY shared
+    #   with the ledger seam). A None marker (legacy/missing landing)
+    #   surfaces as defensive "undeclared"; natural tool-less Camp-B
+    #   endings carry explicit "completed" from the loop instead.
+    #   Non-str and out-of-taxonomy strings are omitted, not relabeled.
     # Existing fields, the `result` key semantics, and exit codes are
     # untouched.
     if status == "done":
@@ -1498,7 +1583,7 @@ def cmd_exec(args):
                     # F1 (remediation re-audit HIGH): the contract is
                     # OMISSION — non-str or out-of-vocabulary markers never
                     # fabricate a taxonomy class. 'undeclared' is reserved
-                    # for a genuine Camp-B landing (marker None, pin E2);
+                    # for a real anomaly or legacy/missing marker (None);
                     # junk stays silent, never written.
                     logger.warning(
                         "exec: out-of-taxonomy conclusion marker %r from "
